@@ -22,23 +22,33 @@ module cdc_handshake_load #(
     logic req_src, req_dst;          // request
     logic ack_src, ack_dst;          // acknowledge
     logic pending_ack;               // set when data latched, cleared when dst_load arrives
+    logic wait_ack_release;
+    logic [STATE_WIDTH-1:0] src_state_hold;
 
     // =================================================================
     // SOURCE SIDE: drive req and monitor ack
     // =================================================================
     always_ff @(posedge clk_src or negedge rst_n_src) begin
         if (!rst_n_src) begin
-            req_src   <= 1'b0;
-            src_ready <= 1'b0;
+            req_src       <= 1'b0;
+            src_ready     <= 1'b0;
+            wait_ack_release <= 1'b0;
+            src_state_hold <= '0;
         end else begin
             src_ready <= 1'b0;        // default pulse
 
-            if (src_valid && !req_src) begin
+            if (src_valid && !req_src && !wait_ack_release) begin
                 // New data available, raise request
-                req_src <= 1'b1;
-            end else if (ack_src) begin
-                // Acknowledge received, clear request and signal ready
+                src_state_hold <= src_state;
+                req_src        <= 1'b1;
+            end
+
+            if (req_src && ack_src) begin
+                // Drop REQ, then wait for the return ACK to drop too.
                 req_src   <= 1'b0;
+                wait_ack_release <= 1'b1;
+            end else if (wait_ack_release && !ack_src) begin
+                wait_ack_release <= 1'b0;
                 src_ready <= 1'b1;
             end
         end
@@ -75,7 +85,7 @@ module cdc_handshake_load #(
 
             // 2. Sample new state when request is high and we are not busy
             if (req_dst && !pending_ack && !ack_dst) begin
-                dst_state   <= src_state;
+                dst_state   <= src_state_hold;
                 dst_valid   <= 1'b1;
                 pending_ack <= 1'b1;      // now waiting for dst_load
             end
@@ -96,6 +106,27 @@ module cdc_handshake_load #(
         .sig_src (ack_dst),
         .sig_dst (ack_src)
     );
+endmodule
+
+module cdc_bit_sync (
+    input  logic clk_dst,
+    input  logic rst_n,
+    input  logic sig_src,
+    output logic sig_dst
+);
+    (* ASYNC_REG = "TRUE" *) logic sync_ff1, sync_ff2;
+
+    always_ff @(posedge clk_dst or negedge rst_n) begin
+        if (!rst_n) begin
+            sync_ff1 <= 1'b0;
+            sync_ff2 <= 1'b0;
+        end else begin
+            sync_ff1 <= sig_src;
+            sync_ff2 <= sync_ff1;
+        end
+    end
+
+    assign sig_dst = sync_ff2;
 endmodule
 
 
